@@ -132,6 +132,8 @@ Design and safety properties (see [`backend/llm_engine.py`](backend/llm_engine.p
 
 ## Run locally
 
+Setting up on a new computer? Follow **[SETUP_GUIDE.md](SETUP_GUIDE.md)**: a step-by-step guide for Windows, macOS and Linux covering prerequisites, accounts, Docker and troubleshooting. The short version:
+
 ### Backend
 
 From the project root:

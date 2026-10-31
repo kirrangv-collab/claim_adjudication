@@ -62,6 +62,9 @@ Two safety rules are worth knowing before you test:
 
 ## 2. Setup
 
+> First time on this computer? [SETUP_GUIDE.md](SETUP_GUIDE.md) covers installing
+> Python/Node, the virtual environment, and macOS/Linux commands in detail.
+
 ### 2.1 Prerequisites
 
 - Python 3.10+ and Node.js 18+ (tested with Python 3.13 and Node 24).
