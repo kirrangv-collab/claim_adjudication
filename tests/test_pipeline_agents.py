@@ -430,6 +430,19 @@ def test_effect_due_to_a_documented_cause_is_implied():
     assert trace.reconciliation.decision == "APPROVE"
 
 
+def test_claimed_diagnosis_alone_is_labelled_as_a_claim():
+    # Glaucoma appears only in the claimed diagnosis and the family history.
+    trace = Pipeline().run(case(
+        diagnosis="glaucoma", requested_service="computer enhanced perimetry",
+        policy_text="Computer enhanced perimetry is covered in patients with glaucoma.",
+        clinical_evidence="Exam: optic nerves healthy. Family history: father has glaucoma.",
+    ))
+    bases = [p.basis for e in trace.reconciliation.rule_evaluations for p in e.predicates]
+    assert any("Glaucoma: claimed diagnosis only, not found in the clinical notes" in b for b in bases)
+    assert not any("Glaucoma: documented" in b for b in bases)
+    assert trace.reconciliation.decision == "HUMAN_REVIEW"
+
+
 def test_historical_finding_is_never_assumed_absent():
     policy = "Scleral shells are covered unless the eye has been enucleated."
     trace = Pipeline().run(case(

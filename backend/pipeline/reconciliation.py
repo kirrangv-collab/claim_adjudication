@@ -118,9 +118,15 @@ class ReconciliationAgent:
             if concept.required == "present":
                 if positive:
                     status = T
-                    via = next(p for p in paths if p.assertion == "present")
-                    bases.append(f"{concept.label}: documented" + (
-                        f" via {' -> '.join(via.labels)}" if via.relation == "valid_ancestor" else ""))
+                    present = [p for p in linked_paths if p.assertion == "present"]
+                    via = next((p for p in present if p.evidence_source == "evidence"), present[0])
+                    route = f" via {' -> '.join(via.labels)}" if via.relation == "valid_ancestor" else ""
+                    if via.evidence_source == "diagnosis":
+                        bases.append(f"{concept.label}: claimed diagnosis only, not found in the clinical notes{route}")
+                    elif via.evidence_source == "service":
+                        bases.append(f"{concept.label}: named in the requested service only{route}")
+                    else:
+                        bases.append(f"{concept.label}: documented{route}")
                 elif negative:
                     status = F
                     bases.append(f"{concept.label}: negated in evidence")

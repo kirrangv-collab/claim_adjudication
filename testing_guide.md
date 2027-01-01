@@ -124,9 +124,10 @@ three. You need **two reviewers** (maker-checker) and **one admin** (reopen).
       `"pipeline_ready":true`.
 - [ ] Open `http://127.0.0.1:5173`, sign in as **alice** — the sidebar shows
       *API operational*.
-- [ ] **Case review → Load example → Run adjudication pipeline.**
-      **Expected:** green banner **STRAIGHT-THROUGH PROCESSING · Finalised:
-      APPROVE**, calibrated confidence **0.987**, five agent tabs.
+- [ ] **Case review → Next** (in *Load a case*; it loads A01 and runs it).
+      **Expected:** green badge *Library case A01 expects APPROVE — the final
+      outcome matches*, banner **STRAIGHT-THROUGH PROCESSING · Finalised:
+      APPROVE**, calibrated confidence **0.990**, five agent tabs.
 - [ ] **Evaluation → Load real CMS policy sample → Run evaluation.**
       **Expected:** 22 evaluated, 0 errors, accuracy **100.0%**, STP rate
       **72.7%**.
@@ -141,7 +142,7 @@ If all five pass, the installation is healthy.
 
 | Command (project root) | What it checks | Expected |
 |---|---|---|
-| `python -m pytest` | Unit, API, workflow, knowledge-layer, real-data and all 51 guide scenarios (hermetic, no network) | `148 passed, 2 skipped` (live Gemini/Neo4j tests skip without credentials) |
+| `python -m pytest` | Unit, API, workflow, knowledge-layer, real-data and all 51 guide scenarios (hermetic, no network) | `157 passed, 2 skipped` (live Gemini/Neo4j tests skip without credentials) |
 | `ruff check backend tests scripts` | Lint | `All checks passed!` |
 | `python scripts/run_test_cases.py` | 51-scenario suite, in-process | `PASS 46, SAFE-ABSTAIN 5, CONSERVATIVE 0, FAIL 0`; `Straight-through: 27 (27 correct)` |
 | `python scripts/run_test_cases.py --api http://127.0.0.1:8000` | Same suite over HTTP against a running server | Same numbers |
@@ -201,7 +202,7 @@ Quick deployed-site checks:
 
 | Check | How | Expected |
 |---|---|---|
-| HTTPS redirect | `curl -sI http://your-name.duckdns.org` | `308` to `https://?` |
+| HTTPS redirect | `curl -sI http://your-name.duckdns.org` | `308` to `https://…` |
 | Security headers | `curl -sI https://your-name.duckdns.org/api/v1/health` | One each of `Strict-Transport-Security`, `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` |
 | Backends | `curl -s https://your-name.duckdns.org/api/v1/config` | `environment: production`; `knowledge_fallbacks: []`; `vector_store`/`graph_store` = `memory` (lite) or `qdrant`/`neo4j` (full) |
 | Demo login (public demo mode) | Open the site | Login page shows *Use demo-maker* / *Use demo-checker*; a banner appears after sign-in |
@@ -220,7 +221,8 @@ on this build; confidence values are deterministic (without Gemini).
       the API. Check that the backend is running…"*. Restart the API.
 - [ ] **Correct login** → workspace with **Case review / Evaluation / Review
       queue / Model & data**; reload (F5) keeps you signed in.
-- [ ] **Sign out** returns to the login screen.
+- [ ] **Sign out** returns to the login screen and clears anything typed:
+      sign in as another user and the Case review form is empty.
 
 ### 5.2 How to read the Case review screen
 
@@ -246,12 +248,67 @@ After **Run adjudication pipeline**, the right panel shows, top to bottom:
      reasons.
    - *Confidence*: factor bars, calibration note and the **one-page audit brief**.
 
-### 5.3 Hand-typed scenarios
+### 5.3 Scenarios — load them instead of typing
 
-Type each case into **Case review** (fields not listed: leave *Case
-reference* empty or use the ID; *Evidence completeness* = Documented unless
-stated). For any catalogue case not listed here, run
-`python scripts/run_test_cases.py --show <ID>` to print its inputs.
+Every catalogue scenario (and the 22 CMS sample cases) is built into the UI.
+You rarely need to type a case:
+
+- [ ] **Load a case** (top of the Case review form, and of *Review queue →
+      Submit case for review*): pick any of **73** cases, grouped A–G + *CMS
+      NCD real-policy sample*; each option shows its expected outcome. The
+      *Filter* box narrows the list (e.g. `D`, `glaucoma`, `DENY`).
+- [ ] **Prev / Next** load the previous/next case **and run it** in one click
+      (*Case N of 73*). Stepping through all 73 gives **67 matches + 5 safe
+      abstentions (B04, B05, B06, F01, F02) + 0 misses**.
+- [ ] After a run, a badge compares the result with the expectation: green
+      *the final outcome matches*, amber *the draft matches … (safe
+      abstention)*, red on a miss. Edit any field and the form notes that the
+      expectation no longer applies.
+- [ ] **Insert CMS policy…** (above the policy box) fills the full text of an
+      NCD 80.x section.
+- [ ] **Diagnosis / Requested service** suggest ontology terms as you type
+      (e.g. `prim` → *primary open-angle glaucoma · H40.11*).
+- [ ] **Evidence chips** add a sentence for the current diagnosis:
+      *+ documented / + negated / + not documented / + family history /
+      + historical / + possible*. Each produces exactly that assertion in the
+      *Clinical Evidence* tab (present / negated / undocumented / family /
+      historical / hypothetical).
+- [ ] **Clear** empties the form; **Ctrl + Enter** runs it. Typed drafts
+      survive a page refresh (F5).
+
+**Document upload** (sample files are in `data/sample_documents/`; rebuild
+them with `python scripts/build_sample_documents.py`). Each box accepts
+**TXT, MD, text-based PDF or DOCX up to 4 MB**, through its **Upload** button
+or by dragging the file onto the box (the border turns dashed blue). The file
+is read and discarded; nothing is stored.
+
+- [ ] **Clear**, then **Upload policy** → `policy_ncd_80_9_perimetry.txt`.
+      The policy box fills; the summary reads *Text · 325 characters · filled
+      policy text, requested service*, *CMS NCD section mentioned: 80.9*, and
+      *Requested service* becomes `computer enhanced perimetry`.
+- [ ] **Upload clinical note** → `clinical_note_glaucoma.pdf`. The note fills
+      (lines the PDF wrapped mid-sentence are joined again) and *Diagnosis*
+      becomes `primary open-angle glaucoma` (chip *· H40.11*). The mother's
+      cataract (family history) and "no diabetic retinopathy" (past history,
+      negated) are **not** suggested. **Run** → STRAIGHT-THROUGH **APPROVE**
+      ≈ 0.986.
+- [ ] Drop `clinical_note_family_history.docx` on the evidence box →
+      *Word · 294 characters*; **no diagnosis** is suggested and the summary
+      explains why (glaucoma appears only under *Family history*).
+- [ ] `policy_ncd_80_6_photography.pdf` in the policy box → lists the conditions
+      the policy names (macular degeneration, glaucoma, …) as chips; clicking a
+      chip fills *Diagnosis*.
+- [ ] Put a clinical note in the policy box → warning *"This looks like a
+      clinical note rather than a policy…"*.
+- [ ] An image, a scanned (image-only) PDF or a password-protected PDF →
+      red message (*Unsupported file type…* / *No text found in the PDF… OCR
+      is not supported* / *…password-protected…*); the box is left unchanged.
+- [ ] The same buttons work in *Review queue → Submit case for review*.
+
+The cases below list their inputs and expected values, either to check after
+loading them or to practise typing a case by hand (*Evidence completeness* =
+Documented unless stated). `python scripts/run_test_cases.py --show <ID>`
+prints any catalogue case.
 
 **A01 — simple coverage, specific diagnosis**
 - Diagnosis `primary open-angle glaucoma` · Service `optical coherence tomography`
@@ -348,9 +405,8 @@ stated). For any catalogue case not listed here, run
 - [ ] **Engine: Compare engines → Run comparison.** Table with both engines
       and **10 disagreements** (e.g. `ncd-80.7-cosmetic-keratotomy`: pipeline
       DENY · b1 HUMAN REVIEW).
-- [ ] **Full 51-scenario suite in the UI:** run
-      `python scripts/run_test_cases.py --export-eval guide_eval.jsonl`, open
-      the file, copy everything, paste it into the JSONL box.
+- [ ] **Full 51-scenario suite in the UI:** *Testing-guide scenarios → All
+      categories → Load scenarios* (or pick one category), then run.
   - Five-agent pipeline: 51 evaluated · accuracy **90.2%** · macro F1
     **89.6%** · false approval **0.0%** · false denial **0.0%** · human review
     **47.1%** · STP rate **52.9%** / STP accuracy **100.0%** · draft accuracy
@@ -359,27 +415,43 @@ stated). For any catalogue case not listed here, run
     human because evidence was declared incomplete.)
   - Compare engines: pipeline **90.2%** vs B1 **60.8%**; false approvals
     **0.0%** vs **42.9%**; **20 disagreements**.
+- [ ] **Upload .jsonl file:** `python scripts/run_test_cases.py --only E
+      --export-eval guide_E.jsonl`, then upload it → *Loaded 14 lines from
+      guide_E.jsonl*.
+- [ ] **Add current case:** load D03 in Case review, come back, choose
+      *Expected: HUMAN REVIEW* → **Add** → one more line (14 + 1 = 15); run →
+      accuracy **100.0%**. *Add* is disabled while the Case review form is
+      incomplete.
 - [ ] **Malformed JSONL** (add a line `{not json}`) → red alert *"Line N is
       not valid JSON…"*; nothing is sent.
 
 ### 5.6 Review queue — routing, maker-checker, reopen
 
 1. [ ] **STP case.** As **alice**: *Review queue → Submit case for review*,
-   enter C01 (documented) → status **Auto-decided (STP)**, green banner
-   *Finalised: APPROVE*, blue card *Finalised by straight-through processing*,
-   **no decision form**. Expand *Agent trace & audit brief*.
-2. [ ] **Human-routed case.** Submit C01 again with *Incomplete* → status
+   load C01 with *Load a case* → **Submit case** → status **Auto-decided
+   (STP)**, green banner *Finalised: APPROVE*, blue card *Finalised by
+   straight-through processing*, **no decision form** and no Reopen button
+   (reviewers cannot reopen). Expand *Agent trace & audit brief*.
+2. [ ] **Human-routed case.** Load C01 again, set *Incomplete* → status
    **Pending review**, amber banner (0.867) with the routing reasons, card
    *PIPELINE DRAFT — A REVIEWER RECORDS THE DECISION: APPROVE*.
+   Shortcut: on **Case review**, run any case and click **Submit to review
+   queue** — the same inputs are saved and the new case opens directly.
 3. [ ] **Segregation of duties.** Still as alice, open that pending case →
    *"Segregation of duties … Another reviewer must complete this step."* — no form.
 4. [ ] **Second reviewer.** Sign in as **bob** → *Human queue* filter → open the
-   case → choose *Escalated for further review*, add a note → **Record final
-   decision** → *Human decision recorded: ESCALATED by bob*.
-5. [ ] **Immutability.** The form is gone; a second decision via the API
-   returns **409** (section 7).
-6. [ ] **Reopen requires admin.** As bob, *Reopen (admin only)* → *"Requires
-   one of roles: admin"*.
+   case. The decision buttons **Approve / Deny / Escalate** start unselected
+   (the pipeline draft is tagged *pipeline draft*) and the record button reads
+   *Choose a decision* until you pick one. Click **Escalate**, click a note
+   template (e.g. *+ Evidence is incomplete; further documentation
+   requested.*) → **Record final decision** → *Human decision recorded:
+   ESCALATED by bob*.
+5. [ ] **Immutability.** The form is gone (*Recorded decisions are immutable;
+   an admin can reopen the case.*); a second decision via the API returns
+   **409** (section 7).
+6. [ ] **Reopen requires admin.** As bob there is no Reopen button; calling
+   `POST /reviews/{id}/reopen` as bob returns **403** *"Requires one of roles:
+   admin"* (section 8.6).
 7. [ ] **Admin reopens an STP case.** As **admin**, *Straight-through* filter →
    open the auto-decided case → *Reopen for human review* → status **Pending
    review**, banner **REOPENED BY ADMIN · ORIGINALLY STRAIGHT-THROUGH**, and
@@ -410,7 +482,9 @@ stated). For any catalogue case not listed here, run
 - [ ] Resize the browser to ~800 px wide: no horizontal scrollbar on any
       page, the sidebar never overlaps content, and the Evaluation controls
       wrap under the textbox.
-- [ ] Below 760 px the sidebar becomes a top bar.
+- [ ] Below 760 px the sidebar becomes a top bar; at 375 px (phone) the
+      *Load a case* controls, evidence chips and decision buttons wrap with no
+      horizontal scrollbar.
 
 ---
 
@@ -579,6 +653,7 @@ Use `"engine": "b1_lexical"` (or `"llm_rag"` with a Gemini key) in a
 | 8.9 | XSS | Scenario G04 in the UI | No script runs; text shown literally |
 | 8.10 | Security headers | `curl.exe -i $API/api/v1/health` | `x-content-type-options: nosniff`, `x-frame-options: DENY`, `x-request-id` |
 | 8.11 | Production hardening | `$env:CLAIMLAB_ENVIRONMENT="production"` with the default JWT secret | API refuses to start; `/docs` disabled when a real secret is set |
+| 8.12 | Document upload is guarded | POST `/api/v1/documents/extract` without a token · a PNG renamed `.pdf` · an image-only PDF · a `.docx` containing `<!ENTITY` · a file over 4 MB | **401** · **415** · **422** *"…OCR is not supported…"* · **422** · **413** |
 
 ---
 
@@ -640,7 +715,7 @@ Treat any **FAIL** (wrong automated decision) as high priority.
 | # | Area | Scenarios |
 |---|---|---|
 | 3 | Smoke test | health, login, example STP approve, CMS sample, scenario suite |
-| 4 | Automated | pytest (148), lint, scenario runner in-process and over HTTP, knowledge seeding, frontend build |
+| 4 | Automated | pytest (157), lint, scenario runner in-process and over HTTP, knowledge seeding, frontend build |
 | 5.1 | Login | wrong password, API down, login, persistence, sign out |
 | 5.3 | Case review | coverage, exclusion, EXCEPT, ONLY IF, quantities, evidence completeness, assertions, spelling, caps, XSS, validation |
 | 5.4 | Real policy | NCD 80.2 large-lesion denial vs B1 false approval |

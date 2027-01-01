@@ -162,6 +162,63 @@ class SampleCasesResponse(BaseModel):
     ground_truth_caveat: str
 
 
+class LibraryCase(BaseModel):
+    id: str
+    group: str
+    title: str
+    expected_decision: Decision
+    inference_case: InferenceCase
+    source: Literal["guide", "cms_sample"]
+
+
+class CaseLibraryResponse(BaseModel):
+    cases: list[LibraryCase]
+    caveat: str
+
+
+class PolicySection(BaseModel):
+    id: str
+    title: str
+    coverage_status_hint: str | None
+    policy_text: str
+
+
+class PolicyLibraryResponse(BaseModel):
+    policies: list[PolicySection]
+    provenance: dict | None
+
+
+class OntologyTerm(BaseModel):
+    term: str
+    concept: str
+    code: str | None
+    kind: Literal["condition", "service"]
+
+
+class OntologyTermsResponse(BaseModel):
+    terms: list[OntologyTerm]
+
+
+class DocumentSuggestion(BaseModel):
+    term: str
+    concept: str
+    code: str | None
+
+
+class DocumentExtraction(BaseModel):
+    filename: str
+    media_type: str
+    pages: int | None
+    characters: int
+    truncated: bool
+    text: str
+    warnings: list[str]
+    detected_kind: Literal["policy", "clinical", "unknown"]
+    ncd_sections: list[str]
+    suggested_diagnoses: list[DocumentSuggestion]
+    suggested_services: list[DocumentSuggestion]
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: Literal["bearer"]

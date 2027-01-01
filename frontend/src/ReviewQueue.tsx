@@ -3,20 +3,13 @@ import {
   ArrowLeft, CircleAlert, ClipboardCheck, FilePlus2, LoaderCircle,
   Lock, RefreshCw, ShieldAlert, ShieldCheck, UserCheck, Zap,
 } from "lucide-react";
+import { CaseForm, CaseFormHeading } from "./CaseForm";
+import { emptyCase, useDraft, type CaseInput, type Libraries, type LibraryCase } from "./caseData";
 import { PipelineTraceView, RouteBanner } from "./PipelineView";
 import type { Decision, PipelineTrace, Route } from "./pipeline";
 
 type ReviewStatus = "pending_review" | "reviewed" | "auto_decided";
 type HumanDecision = "APPROVED" | "DENIED" | "ESCALATED";
-
-type CaseInput = {
-  case_id?: string;
-  diagnosis: string;
-  requested_service: string;
-  policy_text: string;
-  clinical_evidence: string;
-  evidence_state: "documented" | "incomplete" | "conflicting";
-};
 
 type Finding = { agent: string; status: string; summary: string; evidence: string[] };
 
@@ -69,13 +62,20 @@ const STATUS_LABEL: Record<ReviewStatus, string> = {
 
 type ListResponse = { items: ReviewSummary[]; total: number; page: number; page_size: number };
 
-const emptyCase: CaseInput = {
-  diagnosis: "",
-  requested_service: "",
-  policy_text: "",
-  clinical_evidence: "",
-  evidence_state: "documented",
-};
+const DECISION_OPTIONS: { value: HumanDecision; label: string; draft: Decision }[] = [
+  { value: "APPROVED", label: "Approve", draft: "APPROVE" },
+  { value: "DENIED", label: "Deny", draft: "DENY" },
+  { value: "ESCALATED", label: "Escalate", draft: "HUMAN_REVIEW" },
+];
+
+const NOTE_TEMPLATES = [
+  "Agree with the pipeline draft.",
+  "Clinical evidence supports the policy criteria.",
+  "Claimed diagnosis is not supported by the clinical notes.",
+  "Policy condition is not met.",
+  "Evidence is incomplete; further documentation requested.",
+  "Conflicting documentation; escalated for medical review.",
+];
 
 async function readError(response: Response) {
   const body = await response.json().catch(() => null);
@@ -86,17 +86,24 @@ export function ReviewQueue({
   authFetch,
   currentUsername,
   currentRole,
+  libraries,
+  openReviewId,
+  onReviewOpened,
 }: {
   authFetch: (path: string, init?: RequestInit) => Promise<Response>;
   currentUsername: string;
   currentRole: string;
+  libraries: Libraries;
+  openReviewId: number | null;
+  onReviewOpened: () => void;
 }) {
   const [mode, setMode] = useState<"list" | "new" | "detail">("list");
   const [statusFilter, setStatusFilter] = useState<"" | ReviewStatus>("");
   const [list, setList] = useState<ListResponse | null>(null);
   const [detail, setDetail] = useState<ReviewDetail | null>(null);
-  const [form, setForm] = useState<CaseInput>(emptyCase);
-  const [decision, setDecision] = useState<HumanDecision>("APPROVED");
+  const [form, setForm] = useDraft<CaseInput>("reviewQueue.form", emptyCase);
+  const [selectedCaseId, setSelectedCaseId] = useDraft<string | null>("reviewQueue.libraryId", null);
+  const [decision, setDecision] = useState<HumanDecision | null>(null);
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState<"list" | "create" | "decide" | "reopen" | null>(null);
   const [error, setError] = useState("");
@@ -122,6 +129,23 @@ export function ReviewQueue({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, statusFilter]);
 
+  // A case handed over from Case review ("Submit to review queue") opens directly.
+  useEffect(() => {
+    if (openReviewId === null) return;
+    onReviewOpened();
+    void openDetail(openReviewId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openReviewId]);
+
+  function selectLibraryCase(item: LibraryCase | null) {
+    setSelectedCaseId(item?.id ?? null);
+    if (item) setForm({ ...item.inference_case });
+  }
+
+  function addNote(template: string) {
+    setNotes((current) => (current.trim() ? `${current.trimEnd()} ${template}` : template));
+  }
+
   async function openDetail(id: number) {
     setError("");
     try {
@@ -129,7 +153,7 @@ export function ReviewQueue({
       if (!response.ok) throw new Error(await readError(response));
       const body: ReviewDetail = await response.json();
       setDetail(body);
-      setDecision("APPROVED");
+      setDecision(null);
       setNotes("");
       setMode("detail");
     } catch (cause) {
@@ -137,8 +161,7 @@ export function ReviewQueue({
     }
   }
 
-  async function submitNewCase(event: React.FormEvent) {
-    event.preventDefault();
+  async function submitNewCase() {
     setBusy("create");
     setError("");
     try {
@@ -150,8 +173,9 @@ export function ReviewQueue({
       if (!response.ok) throw new Error(await readError(response));
       const body: ReviewDetail = await response.json();
       setForm(emptyCase);
+      setSelectedCaseId(null);
       setDetail(body);
-      setDecision("APPROVED");
+      setDecision(null);
       setNotes("");
       setMode("detail");
     } catch (cause) {
@@ -162,7 +186,7 @@ export function ReviewQueue({
   }
 
   async function recordDecision() {
-    if (!detail) return;
+    if (!detail || !decision) return;
     setBusy("decide");
     setError("");
     try {
@@ -199,6 +223,7 @@ export function ReviewQueue({
   // the creator is blocked from deciding their own case unless they are an
   // admin, who is explicitly exempt.
   const isOwnCase = detail?.created_by === currentUsername && currentRole !== "admin";
+  const isAdmin = currentRole === "admin";
 
   return (
     <section className="review-queue">
@@ -228,7 +253,7 @@ export function ReviewQueue({
               <button className="button secondary" onClick={() => void loadList()} disabled={busy !== null}>
                 <RefreshCw size={14} className={busy === "list" ? "spin" : ""} /> Refresh
               </button>
-              <button className="button primary" onClick={() => { setForm(emptyCase); setMode("new"); }}>
+              <button className="button primary" onClick={() => setMode("new")}>
                 <FilePlus2 size={15} /> Submit case for review
               </button>
             </div>
@@ -265,40 +290,23 @@ export function ReviewQueue({
       )}
 
       {mode === "new" && (
-        <form className="panel case-card" onSubmit={submitNewCase}>
-          <div className="panel-heading">
-            <span className="section-icon blue"><FilePlus2 size={17} /></span>
-            <div className="panel-heading-copy"><h2>Submit a case</h2><p>Runs the five-agent pipeline and creates a permanent, audited record. High-confidence drafts are finalised by straight-through processing; all others enter the human queue for a different reviewer.</p></div>
-          </div>
-          <label className="field"><span className="field-label">Case reference</span>
-            <input maxLength={100} value={form.case_id ?? ""} onChange={(e) => setForm((f) => ({ ...f, case_id: e.target.value || undefined }))} placeholder="Optional, e.g. claim-2026-001" />
-          </label>
-          <div className="field-row">
-            <label className="field"><span className="field-label">Diagnosis<i>Required</i></span>
-              <input required maxLength={500} value={form.diagnosis} onChange={(e) => setForm((f) => ({ ...f, diagnosis: e.target.value }))} />
-            </label>
-            <label className="field"><span className="field-label">Requested service<i>Required</i></span>
-              <input required maxLength={500} value={form.requested_service} onChange={(e) => setForm((f) => ({ ...f, requested_service: e.target.value }))} />
-            </label>
-          </div>
-          <label className="field"><span className="field-label">Applicable policy language<i>Required</i></span>
-            <textarea required rows={4} maxLength={20000} value={form.policy_text} onChange={(e) => setForm((f) => ({ ...f, policy_text: e.target.value }))} />
-          </label>
-          <label className="field"><span className="field-label">Clinical evidence summary<i>Required</i></span>
-            <textarea required rows={4} maxLength={10000} value={form.clinical_evidence} onChange={(e) => setForm((f) => ({ ...f, clinical_evidence: e.target.value }))} />
-          </label>
-          <label className="field"><span className="field-label">Evidence completeness</span>
-            <select value={form.evidence_state} onChange={(e) => setForm((f) => ({ ...f, evidence_state: e.target.value as CaseInput["evidence_state"] }))}>
-              <option value="documented">Documented</option>
-              <option value="incomplete">Incomplete / missing information</option>
-              <option value="conflicting">Conflicting evidence</option>
-            </select>
-          </label>
-          <button className="button primary" type="submit" disabled={busy !== null}>
-            {busy === "create" ? <LoaderCircle className="spin" size={16} /> : <FilePlus2 size={16} />}
-            {busy === "create" ? "Running pipeline…" : "Submit case"}
-          </button>
-        </form>
+        <CaseForm
+          value={form}
+          onChange={setForm}
+          onSubmit={() => void submitNewCase()}
+          libraries={libraries}
+          authFetch={authFetch}
+          selectedCaseId={selectedCaseId}
+          onSelectCase={(item) => selectLibraryCase(item)}
+          compact
+          heading={<CaseFormHeading title="Submit a case" subtitle="Runs the five-agent pipeline and creates a permanent, audited record. High-confidence drafts are finalised by straight-through processing; all others enter the human queue for a different reviewer." />}
+          submitButton={
+            <button className="button primary" type="submit" disabled={busy !== null}>
+              {busy === "create" ? <LoaderCircle className="spin" size={16} /> : <FilePlus2 size={16} />}
+              {busy === "create" ? "Running pipeline…" : "Submit case"}
+            </button>
+          }
+        />
       )}
 
       {mode === "detail" && detail && (
@@ -356,18 +364,22 @@ export function ReviewQueue({
             <div className="human-decision-card stp-card">
               <div className="human-decision-heading"><Zap size={17} /><strong>Finalised by straight-through processing</strong></div>
               <p><b>{detail.final_decision}</b> — calibrated confidence {detail.suggested_confidence.toFixed(3)} met the threshold. No human decision is needed; an admin can reopen the case to send it to the human queue.</p>
-              <button className="button secondary" onClick={() => void reopenCase()} disabled={busy !== null}>
-                {busy === "reopen" ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />} Reopen for human review (admin only)
-              </button>
+              {isAdmin && (
+                <button className="button secondary" onClick={() => void reopenCase()} disabled={busy !== null}>
+                  {busy === "reopen" ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />} Reopen for human review
+                </button>
+              )}
             </div>
           ) : detail.status === "reviewed" ? (
             <div className="human-decision-card">
               <div className="human-decision-heading"><UserCheck size={17} /><strong>Human decision recorded</strong></div>
               <p><b>{detail.human_decision}</b> by {detail.reviewed_by} on {detail.reviewed_at ? new Date(detail.reviewed_at).toLocaleString() : ""}</p>
               {detail.human_notes && <p className="human-decision-notes">"{detail.human_notes}"</p>}
-              <button className="button secondary" onClick={() => void reopenCase()} disabled={busy !== null}>
-                {busy === "reopen" ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />} Reopen (admin only)
-              </button>
+              {isAdmin ? (
+                <button className="button secondary" onClick={() => void reopenCase()} disabled={busy !== null}>
+                  {busy === "reopen" ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />} Reopen for review
+                </button>
+              ) : <p className="muted-note">Recorded decisions are immutable; an admin can reopen the case.</p>}
             </div>
           ) : isOwnCase ? (
             <div className="maker-checker-notice">
@@ -377,19 +389,35 @@ export function ReviewQueue({
           ) : (
             <div className="decision-form">
               <div className="decision-form-heading"><ShieldAlert size={16} /> Record the human review decision</div>
-              <label className="field"><span className="field-label">Decision</span>
-                <select value={decision} onChange={(e) => setDecision(e.target.value as HumanDecision)}>
-                  <option value="APPROVED">Approved</option>
-                  <option value="DENIED">Denied</option>
-                  <option value="ESCALATED">Escalated for further review</option>
-                </select>
-              </label>
+              <div className="field">
+                <span className="field-label" id="decision-choice-label">Decision</span>
+                <div className="decision-choice" role="radiogroup" aria-labelledby="decision-choice-label">
+                  {DECISION_OPTIONS.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={decision === option.value}
+                      className={`decision-option ${option.value.toLowerCase()} ${decision === option.value ? "selected" : ""}`}
+                      onClick={() => setDecision(option.value)}
+                    >
+                      {option.label}
+                      {option.draft === detail.suggested_decision && <small>pipeline draft</small>}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <label className="field"><span className="field-label">Notes</span>
-                <textarea rows={3} maxLength={4000} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Document the basis for this decision…" />
+                <textarea rows={3} maxLength={4000} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Document the basis for this decision, or add a template below…" />
               </label>
-              <button className="button primary" onClick={() => void recordDecision()} disabled={busy !== null}>
+              <div className="phrase-chips note-templates" role="group" aria-label="Add a note template">
+                {NOTE_TEMPLATES.map((template) => (
+                  <button key={template} type="button" className="phrase-chip" onClick={() => addNote(template)}>+ {template}</button>
+                ))}
+              </div>
+              <button className="button primary" onClick={() => void recordDecision()} disabled={busy !== null || !decision}>
                 {busy === "decide" ? <LoaderCircle className="spin" size={16} /> : <ShieldCheck size={16} />}
-                {busy === "decide" ? "Recording…" : "Record final decision"}
+                {busy === "decide" ? "Recording…" : decision ? "Record final decision" : "Choose a decision"}
               </button>
             </div>
           )}

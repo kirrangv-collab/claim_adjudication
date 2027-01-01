@@ -22,6 +22,7 @@ dependencies = [
   "python-jose[cryptography]>=3.3,<4",
   "bcrypt>=4.1,<6",
   "numpy>=1.26,<3",
+  "pypdf>=6,<8",
 ]
 
 [project.optional-dependencies]
@@ -42,6 +43,8 @@ include = ["backend*"]
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = [
   "fastapi.Depends",
+  "fastapi.File",
+  "fastapi.Form",
   "fastapi.Query",
   "fastapi.Body",
   "fastapi.Path",

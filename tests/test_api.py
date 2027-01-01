@@ -282,3 +282,27 @@ def test_compare_endpoint_reports_each_engine_and_disagreements(monkeypatch):
     assert set(body["engines"]) == {"multi_agent_pipeline", "b1_lexical"}
     assert all(e["total_cases"] == 2 for e in body["engines"].values())
     assert isinstance(body["disagreements"], list)
+
+
+def test_case_library_cases_run_and_match_their_expected_outcome():
+    body = client.get("/api/v1/case-library").json()
+    sources = {c["source"] for c in body["cases"]}
+    assert sources == {"guide", "cms_sample"} and len(body["cases"]) >= 70
+    by_id = {c["id"]: c for c in body["cases"]}
+    # A library case is a valid inference payload as-is (no labels inside it).
+    case = by_id["A08"]
+    assert "expected_decision" not in case["inference_case"]
+    result = client.post("/api/v1/adjudications", json=case["inference_case"]).json()
+    assert result["decision"] == case["expected_decision"] == "DENY"
+
+
+def test_policy_library_and_ontology_terms_feed_the_form_helpers():
+    policies = client.get("/api/v1/policies").json()["policies"]
+    perimetry = next(p for p in policies if p["id"] == "80.9")
+    assert perimetry["title"] == "Computer Enhanced Perimetry" and "glaucoma" in perimetry["policy_text"]
+    assert all(p["id"] != "80" for p in policies)
+    terms = client.get("/api/v1/ontology/terms").json()["terms"]
+    glaucoma = [t for t in terms if t["term"].lower() == "glaucoma"]
+    assert glaucoma and glaucoma[0]["kind"] == "condition"
+    assert {"condition", "service"} <= {t["kind"] for t in terms}
+    assert len({t["term"].lower() for t in terms}) == len(terms)

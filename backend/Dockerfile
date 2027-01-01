@@ -21,6 +21,7 @@ COPY scripts ./scripts
 COPY data/processed ./data/processed
 COPY data/ontology ./data/ontology
 COPY data/calibration ./data/calibration
+COPY data/test_cases ./data/test_cases
 RUN chmod +x ./backend/docker-entrypoint.sh
 USER 10001:10001
 EXPOSE 8000

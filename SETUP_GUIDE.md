@@ -178,15 +178,17 @@ Go to **<http://127.0.0.1:5173>** in your browser and sign in
 
 ## 6. Check that it works (2 minutes)
 
-1. On **Case review**, click **Load example**, then **Run adjudication pipeline**.
-   You should see **"Straight-through processing — Finalised: APPROVE"** with a
-   calibrated confidence of about **0.987**, and five agent tabs
+1. On **Case review**, click **Next** in the *Load a case* box (it loads the
+   first ready-made case and runs it).
+   You should see **"Library case A01 expects APPROVE — the final outcome
+   matches"** and **"Straight-through processing — Finalised: APPROVE"** with
+   a calibrated confidence of about **0.990**, and five agent tabs
    (Policy Logic → Clinical Evidence → Knowledge Linker → Reconciliation →
    Confidence).
 2. Optional automated checks (in a third terminal with the environment active):
 
    ```bash
-   python -m pytest -q                  # expect: 148 passed, 2 skipped
+   python -m pytest -q                  # expect: 157 passed, 2 skipped
    python scripts/run_test_cases.py     # expect: PASS 46, SAFE-ABSTAIN 5, CONSERVATIVE 0, FAIL 0
    ```
 

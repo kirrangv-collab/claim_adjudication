@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  Activity, ArrowRight, Bot, BookOpen, Check, ChevronRight, CircleAlert,
-  ClipboardCheck, Database, FileCheck2, FileText, FlaskConical, Gauge, GitCompare,
-  HeartPulse, Info, Layers3, LoaderCircle, LogOut, Network, RefreshCw, ShieldAlert,
-  ShieldCheck, Sparkles, Workflow, Zap,
+  Activity, ArrowRight, Bot, Check, ChevronRight, CircleAlert,
+  ClipboardCheck, Database, FileCheck2, FilePlus2, FlaskConical, Gauge, GitCompare,
+  HeartPulse, Info, Layers3, ListPlus, LoaderCircle, LogOut, Network, RefreshCw, ShieldAlert,
+  ShieldCheck, Sparkles, Upload, Workflow, X, Zap,
 } from "lucide-react";
 import { useAuth } from "./auth";
+import { CaseForm, CaseFormHeading, Field } from "./CaseForm";
+import { clearDrafts, emptyCase, isCaseComplete, sameCase, useDraft, useLibraries, type CaseInput, type LibraryCase } from "./caseData";
 import { LoginScreen, type PublicDemo } from "./LoginScreen";
 import { ArchitectureDiagram, PipelineTraceView, RouteBanner } from "./PipelineView";
 import { ReviewQueue } from "./ReviewQueue";
@@ -112,14 +114,6 @@ type Config = {
   unavailable_baselines: Record<string, string>;
   benchmark_available: false;
 };
-type CaseInput = {
-  case_id?: string;
-  diagnosis: string;
-  requested_service: string;
-  policy_text: string;
-  clinical_evidence: string;
-  evidence_state: "documented" | "incomplete" | "conflicting";
-};
 type SampleCasesResponse = {
   cases: Array<{ inference_case: CaseInput; ground_truth: Decision }>;
   provenance: {
@@ -134,21 +128,8 @@ type SampleCasesResponse = {
 };
 type View = "adjudication" | "evaluation" | "review" | "research";
 
-const emptyCase: CaseInput = {
-  diagnosis: "",
-  requested_service: "",
-  policy_text: "",
-  clinical_evidence: "",
-  evidence_state: "documented",
-};
-const demoCase: CaseInput = {
-  case_id: "demo-glaucoma",
-  diagnosis: "glaucoma",
-  requested_service: "glaucoma imaging",
-  policy_text: "Glaucoma imaging is covered when medically necessary.",
-  clinical_evidence: "Documented glaucoma imaging is medically necessary.",
-  evidence_state: "documented",
-};
+const GUIDE_GROUP_PREFIXES = ["A", "B", "C", "D", "E", "F", "G"];
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 
 type ValidationErrorItem = { loc?: Array<string | number>; msg?: string };
 
@@ -181,14 +162,23 @@ function friendlyErrorMessage(cause: unknown, fallback: string): string {
 
 function App() {
   const { session, login, logout, authFetch } = useAuth();
+  const libraries = useLibraries();
   const [view, setView] = useState<View>("adjudication");
-  const [form, setForm] = useState<CaseInput>(emptyCase);
+  const [form, setForm] = useDraft<CaseInput>("caseReview.form", emptyCase);
+  const [selectedCaseId, setSelectedCaseId] = useDraft<string | null>("caseReview.libraryId", null);
   const [result, setResult] = useState<Result | null>(null);
+  const [ranInput, setRanInput] = useState<CaseInput | null>(null);
+  const [ranCase, setRanCase] = useState<LibraryCase | null>(null);
+  const [openReviewId, setOpenReviewId] = useState<number | null>(null);
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [engine, setEngine] = useState<Engine>("multi_agent_pipeline");
-  const [labelsText, setLabelsText] = useState("");
-  const [busy, setBusy] = useState<"case" | "eval" | "sample" | null>(null);
+  const [labelsText, setLabelsText] = useDraft("evaluation.jsonl", "");
+  const [guideGroup, setGuideGroup] = useState("");
+  const [addLabel, setAddLabel] = useState<Decision>("APPROVE");
+  const [evalNotice, setEvalNotice] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState<"case" | "eval" | "sample" | "queue" | null>(null);
   const [error, setError] = useState("");
   const [apiReady, setApiReady] = useState<boolean | null>(null);
   const [config, setConfig] = useState<Config | null>(null);
@@ -223,12 +213,11 @@ function App() {
     void checkConnection();
   }, []);
 
-  function update<K extends keyof CaseInput>(key: K, value: CaseInput[K]) {
-    setForm((current) => ({ ...current, [key]: value }));
+  function findLibraryCase(id: string | null) {
+    return id ? libraries.cases.find((c) => c.id === id) ?? null : null;
   }
 
-  async function submitCase(event: React.FormEvent) {
-    event.preventDefault();
+  async function runCase(input: CaseInput, libraryCase: LibraryCase | null) {
     setBusy("case");
     setError("");
     setResult(null);
@@ -236,16 +225,69 @@ function App() {
       const response = await fetch(`${API}/api/v1/adjudications`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify(input),
       });
       if (!response.ok) throw new Error(await readError(response));
       setResult(await response.json());
+      setRanInput(input);
+      // The expected outcome only applies while the inputs still match the library case.
+      setRanCase(libraryCase && sameCase(input, libraryCase.inference_case) ? libraryCase : null);
     } catch (cause) {
       setError(friendlyErrorMessage(cause, "Unable to adjudicate case."));
     } finally {
       setBusy(null);
     }
   }
+
+  function selectLibraryCase(item: LibraryCase | null, run: boolean) {
+    setSelectedCaseId(item?.id ?? null);
+    setResult(null);
+    setError("");
+    if (!item) return;
+    const input = { ...item.inference_case };
+    setForm(input);
+    if (run) void runCase(input, item);
+  }
+
+  async function saveToReviewQueue() {
+    if (!ranInput) return;
+    setBusy("queue");
+    setError("");
+    try {
+      const response = await authFetch("/api/v1/reviews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(ranInput),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const body: { id: number } = await response.json();
+      setOpenReviewId(body.id);
+      setView("review");
+    } catch (cause) {
+      setError(friendlyErrorMessage(cause, "Unable to submit this case to the review queue."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  // Nothing typed by one user may carry over to the next sign-in on a shared
+  // machine — whether they signed out or their session expired (401).
+  useEffect(() => {
+    if (session) return;
+    clearDrafts();
+    setForm(emptyCase);
+    setSelectedCaseId(null);
+    setResult(null);
+    setRanInput(null);
+    setRanCase(null);
+    setLabelsText("");
+    setEvalNotice("");
+    setMetrics(null);
+    setComparison(null);
+    setSampleProvenance(null);
+    setView("adjudication");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
 
   async function runEvaluation() {
     setBusy("eval");
@@ -296,6 +338,7 @@ function App() {
   async function loadRealSample() {
     setBusy("sample");
     setError("");
+    setEvalNotice("");
     try {
       const response = await fetch(`${API}/api/v1/sample-cases`);
       if (!response.ok) throw new Error(await readError(response));
@@ -310,12 +353,40 @@ function App() {
     }
   }
 
-  function loadDemo() {
-    setForm(demoCase);
-    setResult(null);
-    setError("");
-    setView("adjudication");
+  function loadGuideScenarios() {
+    const selected = libraries.cases.filter((c) => c.source === "guide" && (!guideGroup || c.group.startsWith(`${guideGroup} `)));
+    setSampleProvenance(null);
+    setLabelsText(selected.map((c) => JSON.stringify({ inference_case: c.inference_case, ground_truth: c.expected_decision })).join("\n"));
+    setEvalNotice(`Loaded ${selected.length} testing-guide scenario${selected.length === 1 ? "" : "s"}${guideGroup ? ` from category ${guideGroup}` : ""}. Expected outcomes are project-authored.`);
   }
+
+  function addCurrentCase() {
+    if (!isCaseComplete(form)) {
+      setError("Fill in the Case review form first (diagnosis, service, policy and evidence), then add it here.");
+      return;
+    }
+    const line = JSON.stringify({ inference_case: form, ground_truth: addLabel });
+    setLabelsText((current) => (current.trim() ? `${current.trimEnd()}\n${line}` : line));
+    setEvalNotice(`Added the current Case review case with expected outcome ${addLabel.replace("_", " ")}.`);
+  }
+
+  async function uploadEvaluationFile(file: File | undefined) {
+    if (!file) return;
+    setError("");
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setError("That file is larger than 4 MB. Split it into smaller files (at most 500 cases per evaluation).");
+      return;
+    }
+    const text = await file.text();
+    setSampleProvenance(null);
+    setLabelsText(text.trim());
+    const count = text.split(/\r?\n/).filter((line) => line.trim()).length;
+    setEvalNotice(`Loaded ${count} line${count === 1 ? "" : "s"} from ${file.name}.`);
+    if (fileInput.current) fileInput.current.value = "";
+  }
+
+  const expected = ranCase && result ? { id: ranCase.id, decision: ranCase.expected_decision, matches: ranCase.expected_decision === result.decision } : null;
+  const formEdited = Boolean(selectedCaseId && findLibraryCase(selectedCaseId) && !sameCase(form, findLibraryCase(selectedCaseId)!.inference_case));
 
   const viewTitle: Record<View, string> = {
     adjudication: "Case review",
@@ -397,7 +468,7 @@ function App() {
 
           {view === "adjudication" && (
             <>
-              <PageHeading eyebrow="FIVE-AGENT EVIDENCE RECONCILIATION" title="Case review" subtitle="Policy logic, clinical evidence, knowledge linking, reconciliation and calibrated confidence — then straight-through processing or human review." action={<button className="button secondary" onClick={loadDemo}><BookOpen size={15} /> Load example</button>} />
+              <PageHeading eyebrow="FIVE-AGENT EVIDENCE RECONCILIATION" title="Case review" subtitle="Load a ready-made case or write your own, then run the five agents: policy logic, clinical evidence, knowledge linking, reconciliation and calibrated confidence — then straight-through processing or human review." />
               <div className="workflow-strip" aria-label="Review workflow">
                 <WorkflowStep number="1" title="Case inputs" active={!result} complete={Boolean(result)} />
                 <span className="workflow-connector" />
@@ -407,46 +478,42 @@ function App() {
                 <span className="workflow-caption"><ShieldCheck size={14} /> STP: APPROVE ≥ {config?.pipeline.stp_thresholds.APPROVE ?? 0.9} · DENY ≥ {config?.pipeline.stp_thresholds.DENY ?? 0.95}</span>
               </div>
               <section className="workspace-grid" aria-label="Case review workspace">
-                <form className="panel case-card" onSubmit={submitCase}>
-                  <PanelHeading icon={<FileText size={17} />} tone="blue" title="Case information" subtitle="Inference-only fields. Do not enter real patient data." step="INPUT" />
-                  <div className="field-row">
-                    <Field label="Case reference" hint="Optional identifier shown in the audit brief">
-                      <input maxLength={100} value={form.case_id ?? ""} onChange={(e) => update("case_id", e.target.value || undefined)} placeholder="e.g. claim-2026-001" autoComplete="off" />
-                    </Field>
-                  </div>
-                  <div className="field-row">
-                    <Field label="Diagnosis" required hint="Clinical indication">
-                      <input required maxLength={500} value={form.diagnosis} onChange={(e) => update("diagnosis", e.target.value)} placeholder="e.g. glaucoma" autoComplete="off" />
-                    </Field>
-                    <Field label="Requested service" required hint="Procedure or service">
-                      <input required maxLength={500} value={form.requested_service} onChange={(e) => update("requested_service", e.target.value)} placeholder="e.g. diagnostic imaging" autoComplete="off" />
-                    </Field>
-                  </div>
-                  <Field label="Applicable policy language" required hint="Use a relevant excerpt; scope is limited to the text entered.">
-                    <textarea required maxLength={20000} rows={5} value={form.policy_text} onChange={(e) => update("policy_text", e.target.value)} placeholder="Enter the relevant policy text…" />
-                  </Field>
-                  <Field label="Clinical evidence summary" required hint="Do not include names, identifiers, or sensitive personal information.">
-                    <textarea required maxLength={10000} rows={5} value={form.clinical_evidence} onChange={(e) => update("clinical_evidence", e.target.value)} placeholder="Summarize the available evidence…" />
-                  </Field>
-                  <Field label="Evidence completeness" hint="Select conflicting if the provided documentation disagrees.">
-                    <select value={form.evidence_state} onChange={(e) => update("evidence_state", e.target.value as CaseInput["evidence_state"])}>
-                      <option value="documented">Documented</option>
-                      <option value="incomplete">Incomplete / missing information</option>
-                      <option value="conflicting">Conflicting evidence</option>
-                    </select>
-                  </Field>
-                  <div className="form-foot">
-                    <span className="privacy-inline"><ShieldCheck size={14} /> Inference accepts no ground-truth field</span>
+                <CaseForm
+                  value={form}
+                  onChange={setForm}
+                  onSubmit={() => void runCase(form, findLibraryCase(selectedCaseId))}
+                  libraries={libraries}
+                  authFetch={authFetch}
+                  selectedCaseId={selectedCaseId}
+                  onSelectCase={selectLibraryCase}
+                  stepRuns
+                  heading={<CaseFormHeading title="Case information" subtitle="Inference-only fields. Do not enter real patient data." step="INPUT" />}
+                  footerNote={formEdited ? <><Info size={14} /> Edited after loading {selectedCaseId} — expected outcome no longer applies</> : undefined}
+                  submitButton={
                     <button className="button primary" type="submit" disabled={busy !== null || !apiReady}>
                       {busy === "case" ? <LoaderCircle className="spin" size={16} /> : <Activity size={16} />}
                       {busy === "case" ? "Running agents…" : "Run adjudication pipeline"} <ArrowRight size={15} />
                     </button>
-                  </div>
-                </form>
+                  }
+                />
 
                 <section className="panel findings-panel" aria-live="polite" aria-busy={busy === "case"}>
                   <PanelHeading icon={<Sparkles size={17} />} tone="violet" title="Pipeline outcome" subtitle="Routing, agent trace and audit brief (stateless preview — not persisted)" />
-                  {busy === "case" ? <LoadingState /> : result ? <ResultView result={result} /> : <EmptyState />}
+                  {busy === "case" ? <LoadingState /> : result ? (
+                    <>
+                      {expected && <ExpectedOutcome caseId={expected.id} expected={expected.decision} result={result} />}
+                      <ResultView result={result} />
+                      <div className="queue-handoff">
+                        <div>
+                          <strong>{result.route === "STRAIGHT_THROUGH" ? "Keep an audited record" : "Human review required"}</strong>
+                          <span>{result.route === "STRAIGHT_THROUGH" ? "Save this case to the review queue as a persisted, auditable straight-through decision." : "Send these exact inputs to the review queue so a different reviewer can record the decision."}</span>
+                        </div>
+                        <button className="button primary" type="button" onClick={() => void saveToReviewQueue()} disabled={busy !== null || !ranInput}>
+                          {busy === "queue" ? <LoaderCircle className="spin" size={15} /> : <FilePlus2 size={15} />} Submit to review queue
+                        </button>
+                      </div>
+                    </>
+                  ) : <EmptyState />}
                 </section>
               </section>
               <section className="quality-row" aria-label="System limitations">
@@ -470,11 +537,48 @@ function App() {
                   </p>
                 </div>
               )}
+              <section className="panel eval-sources" aria-label="Load evaluation cases">
+                <div className="eval-source">
+                  <strong>Testing-guide scenarios</strong>
+                  <div className="eval-source-controls">
+                    <select value={guideGroup} onChange={(e) => setGuideGroup(e.target.value)} aria-label="Scenario category">
+                      <option value="">All categories ({libraries.cases.filter((c) => c.source === "guide").length})</option>
+                      {GUIDE_GROUP_PREFIXES.map((prefix) => {
+                        const group = libraries.cases.find((c) => c.source === "guide" && c.group.startsWith(`${prefix} `))?.group;
+                        return group ? <option key={prefix} value={prefix}>{group}</option> : null;
+                      })}
+                    </select>
+                    <button className="button secondary" type="button" onClick={loadGuideScenarios} disabled={!libraries.cases.length}><ListPlus size={15} /> Load scenarios</button>
+                  </div>
+                </div>
+                <div className="eval-source">
+                  <strong>Your own file</strong>
+                  <div className="eval-source-controls">
+                    <input ref={fileInput} type="file" accept=".jsonl,.json,.txt,application/jsonl,text/plain" hidden onChange={(e) => void uploadEvaluationFile(e.target.files?.[0])} />
+                    <button className="button secondary" type="button" onClick={() => fileInput.current?.click()}><Upload size={15} /> Upload .jsonl file</button>
+                  </div>
+                </div>
+                <div className="eval-source">
+                  <strong>Current Case review case</strong>
+                  <div className="eval-source-controls">
+                    <select value={addLabel} onChange={(e) => setAddLabel(e.target.value as Decision)} aria-label="Expected outcome for the current case">
+                      <option value="APPROVE">Expected: APPROVE</option>
+                      <option value="DENY">Expected: DENY</option>
+                      <option value="HUMAN_REVIEW">Expected: HUMAN REVIEW</option>
+                    </select>
+                    <button className="button secondary" type="button" onClick={addCurrentCase} disabled={!isCaseComplete(form)} title={isCaseComplete(form) ? form.case_id ?? form.diagnosis : "Fill in the Case review form first"}><ListPlus size={15} /> Add</button>
+                  </div>
+                </div>
+                {labelsText.trim() && (
+                  <button className="button secondary clear-eval" type="button" onClick={() => { setLabelsText(""); setSampleProvenance(null); setEvalNotice(""); setMetrics(null); setComparison(null); }}><X size={14} /> Clear</button>
+                )}
+              </section>
+              {evalNotice && <div className="callout info-callout eval-notice" role="status"><Info size={15} /><p>{evalNotice}</p></div>}
               <section className="panel evaluation-panel">
                 <PanelHeading icon={<Gauge size={17} />} tone="green" title="Labeled evaluation set" subtitle="One JSON object per line. Labels are sent only to the evaluation endpoint." step="OFFLINE EVAL" />
                 <div className="eval-input-grid">
                   <div>
-                    <Field label="Evaluation cases (JSONL)" required hint="Each line: { inference_case: {...}, ground_truth: APPROVE | DENY | HUMAN_REVIEW }">
+                    <Field label="Evaluation cases (JSONL)" required hint="Filled by the buttons above, or paste your own. Each line: { inference_case: {...}, ground_truth: APPROVE | DENY | HUMAN_REVIEW }">
                       <textarea className="jsonl" rows={12} value={labelsText} onChange={(e) => setLabelsText(e.target.value)} placeholder={'{"inference_case":{"diagnosis":"…","requested_service":"…","policy_text":"…","clinical_evidence":"…","evidence_state":"documented"},"ground_truth":"APPROVE"}'} />
                     </Field>
                     <div className="eval-controls">
@@ -504,7 +608,14 @@ function App() {
           {view === "review" && (
             <>
               <PageHeading eyebrow="AUDITED ROUTING & HUMAN REVIEW" title="Review queue" subtitle="Every submitted case is persisted with its full agent trace. High-confidence drafts are finalised by straight-through processing; everything else waits for a different reviewer." />
-              <ReviewQueue authFetch={authFetch} currentUsername={session.username} currentRole={session.role} />
+              <ReviewQueue
+                authFetch={authFetch}
+                currentUsername={session.username}
+                currentRole={session.role}
+                libraries={libraries}
+                openReviewId={openReviewId}
+                onReviewOpened={() => setOpenReviewId(null)}
+              />
             </>
           )}
 
@@ -614,16 +725,28 @@ function WorkflowStep({ number, title, active, complete }: { number: string; tit
   return <div className={`workflow-step ${active ? "current" : ""} ${complete ? "complete" : ""}`}><span>{complete ? <Check size={13} /> : number}</span><strong>{title}</strong></div>;
 }
 
-function Field({ label, required, hint, children }: { label: string; required?: boolean; hint?: string; children: React.ReactNode }) {
-  return <label className="field"><span className="field-label">{label}{required && <i aria-label="required">Required</i>}</span>{children}{hint && <small>{hint}</small>}</label>;
-}
-
 function EmptyState() {
-  return <div className="empty-state"><div className="empty-illustration"><Activity size={24} /></div><strong>Ready to adjudicate</strong><p>Submit inference-only information to run the five agents and see how the case would be routed.</p><div className="empty-caption"><ShieldCheck size={14} /> Preview only — nothing is persisted from this screen</div></div>;
+  return <div className="empty-state"><div className="empty-illustration"><Activity size={24} /></div><strong>Ready to adjudicate</strong><p>Load a ready-made case (or use Prev / Next) or enter your own, then run the five agents to see how the case would be routed.</p><div className="empty-caption"><ShieldCheck size={14} /> Preview only — nothing is persisted until you submit it to the review queue</div></div>;
 }
 
 function LoadingState() {
   return <div className="empty-state loading-state"><LoaderCircle className="spin" size={27} /><strong>Running the five-agent pipeline</strong><p>Parsing policy logic, extracting clinical evidence, linking knowledge, reconciling and calibrating confidence.</p></div>;
+}
+
+function ExpectedOutcome({ caseId, expected, result }: { caseId: string; expected: Decision; result: Result }) {
+  const draft = result.draft_decision ?? result.decision;
+  const matches = result.decision === expected;
+  const safeAbstain = !matches && result.decision === "HUMAN_REVIEW" && draft === expected;
+  const tone = matches ? "match" : safeAbstain ? "abstain" : "miss";
+  return (
+    <div className={`expected-outcome ${tone}`} role="status">
+      {matches ? <Check size={15} /> : safeAbstain ? <ShieldAlert size={15} /> : <X size={15} />}
+      <span>
+        Library case <b>{caseId}</b> expects <b>{expected.replace("_", " ")}</b> —{" "}
+        {matches ? "the final outcome matches." : safeAbstain ? "the draft matches, but confidence was below the threshold so a human decides (safe abstention)." : `the pipeline returned ${result.decision.replace("_", " ")}.`}
+      </span>
+    </div>
+  );
 }
 
 function ResultView({ result }: { result: Result }) {
@@ -662,9 +785,6 @@ function ResultView({ result }: { result: Result }) {
       <div className="section-divider"><span>Agent trace</span><span>5 agents</span></div>
       {trace ? <PipelineTraceView trace={trace} /> : (
         <div className="trace-list">{result.findings.map((finding, index) => <div className="trace-item" key={finding.agent}><div className={`trace-index ${finding.status}`}>{index + 1}</div><div className="trace-main"><strong>{finding.agent.replaceAll("_", " ")}</strong><p>{finding.summary}</p></div><span className={`status ${finding.status}`}>{finding.status}</span></div>)}</div>
-      )}
-      {result.route !== "STRAIGHT_THROUGH" && (
-        <div className="review-action"><ShieldAlert size={17} /><div><strong>Human review required</strong><span>Submit this case through the Review queue to record an audited decision.</span></div></div>
       )}
       {result.llm_result && (
         <LLMComparisonPanel llm={result.llm_result} ruleDecision={draft} />

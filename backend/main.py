@@ -10,8 +10,10 @@ from starlette.concurrency import run_in_threadpool
 from backend.agents import MODEL_ID as B1_MODEL_ID
 from backend.auth import router as auth_router
 from backend.config import get_settings
+from backend.documents import router as documents_router
 from backend.evaluation import compare, evaluate, evaluate_llm
 from backend.knowledge import get_knowledge_base
+from backend.library import load_case_library, load_ontology_terms, load_policy_library
 from backend.llm_engine import (
     LLMNotConfigured,
     llm_config_summary,
@@ -30,6 +32,7 @@ from backend.reviews import router as reviews_router
 from backend.sample_data import load_sample_cases, load_source_provenance
 from backend.schemas import (
     AdjudicationResult,
+    CaseLibraryResponse,
     ConfigResponse,
     EvaluationCompareRequest,
     EvaluationComparisonResponse,
@@ -37,8 +40,10 @@ from backend.schemas import (
     EvaluationResponse,
     HealthResponse,
     InferenceCase,
+    OntologyTermsResponse,
     PipelineAgentInfo,
     PipelineConfig,
+    PolicyLibraryResponse,
     PublicDemoAccount,
     PublicDemoInfo,
     SampleCasesResponse,
@@ -185,6 +190,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(reviews_router)
+app.include_router(documents_router)
 
 
 @app.get("/api/v1/health", response_model=HealthResponse)
@@ -301,3 +307,25 @@ def get_sample_cases() -> SampleCasesResponse:
             "benchmark. See data/README.md for full methodology."
         ),
     )
+
+
+@app.get("/api/v1/case-library", response_model=CaseLibraryResponse)
+def get_case_library() -> CaseLibraryResponse:
+    return CaseLibraryResponse(
+        cases=load_case_library(),
+        caveat=(
+            "Ready-made research cases: the testing-guide scenarios and the real-CMS-policy sample. "
+            "Clinical text is synthetic and expected outcomes are project-authored, not certified determinations."
+        ),
+    )
+
+
+@app.get("/api/v1/policies", response_model=PolicyLibraryResponse)
+def get_policies() -> PolicyLibraryResponse:
+    policies, provenance = load_policy_library()
+    return PolicyLibraryResponse(policies=policies, provenance=provenance)
+
+
+@app.get("/api/v1/ontology/terms", response_model=OntologyTermsResponse)
+def get_ontology_terms() -> OntologyTermsResponse:
+    return OntologyTermsResponse(terms=load_ontology_terms())
